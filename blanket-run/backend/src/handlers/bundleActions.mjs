@@ -1,11 +1,14 @@
+// POST /bundles/{id}/acknowledge — volunteer chooses "Continue" after a needs-change
+// POST /bundles/{id}/redirect    — volunteer redirects bundle to another open request
 // POST /bundles/{id}/release   — volunteer gives a claim back
 // POST /bundles/{id}/status    — mark PICKED_UP or DELIVERED
 // GET  /me/pickups             — a volunteer's current claims (incl. needsReview)
+
 import { TransactWriteItemsCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { marshall } from "@aws-sdk/util-dynamodb";
 import { GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { ddb, TABLES, INDEXES } from "../lib/ddb.mjs";
-import { ok, err, parseBody, withErrorHandling } from "../lib/http.mjs";
+import { ok, err, parseBody, requireFields, withErrorHandling } from "../lib/http.mjs";
 
 const rawClient = new DynamoDBClient({});
 
@@ -41,9 +44,9 @@ export const release = withErrorHandling(async (event) => {
                   Update: {
                       TableName: TABLES.REQUESTS,
                       Key: marshall({ requestId: bundle.requestId }),
-                      UpdateExpression: "SET qtyCommitted = qtyCommitted - :qty, updatedAt = :now",
+                      UpdateExpression: "SET qtyCommitted = if_not_exists(qtyCommitted, :zero) - :qty, updatedAt = :now",
                       ConditionExpression: "attribute_exists(requestId)",
-                      ExpressionAttributeValues: marshall({ ":qty": bundle.quantity, ":now": now })
+                      ExpressionAttributeValues: marshall({ ":qty": bundle.quantity, ":zero": 0, ":now": now })
                   }
               }
           ]
@@ -93,6 +96,159 @@ export const updateStatus = withErrorHandling(async (event) => {
     }
     throw e;
   }
+});
+
+export const acknowledge = withErrorHandling(async (event) => {
+  const bundleId = event.pathParameters?.id;
+  if (!bundleId) return err(400, "Missing bundle id in path");
+
+  const bundleRes = await ddb.send(new GetCommand({ TableName: TABLES.BUNDLES, Key: { bundleId } }));
+  const bundle = bundleRes.Item;
+  if (!bundle) return err(404, "Bundle not found");
+  if (!["CLAIMED", "PICKED_UP"].includes(bundle.status)) {
+    return err(409, "Bundle must be CLAIMED or PICKED_UP to acknowledge");
+  }
+
+  const volunteerId = event.requestContext?.authorizer?.jwt?.claims?.sub ?? parseBody(event).volunteerId;
+  if (volunteerId && bundle.claimedBy && bundle.claimedBy !== volunteerId) {
+    return err(403, "Not authorized to acknowledge this bundle");
+  }
+
+  const now = new Date().toISOString();
+  const res = await ddb.send(
+    new UpdateCommand({
+      TableName: TABLES.BUNDLES,
+      Key: { bundleId },
+      UpdateExpression: "SET needsReview = :false, updatedAt = :now",
+      ConditionExpression: "#status IN (:claimed, :pickedUp)",
+      ExpressionAttributeNames: { "#status": "status" },
+      ExpressionAttributeValues: { ":false": false, ":now": now, ":claimed": "CLAIMED", ":pickedUp": "PICKED_UP" },
+      ReturnValues: "ALL_NEW",
+    })
+  );
+
+  return ok({
+    bundleId: res.Attributes.bundleId,
+    status: res.Attributes.status,
+    requestId: res.Attributes.requestId,
+    needsReview: res.Attributes.needsReview,
+  });
+});
+
+export const redirect = withErrorHandling(async (event) => {
+  const bundleId = event.pathParameters?.id;
+  if (!bundleId) return err(400, "Missing bundle id in path");
+
+  const body = parseBody(event);
+  requireFields(body, ["targetRequestId"]);
+  const { targetRequestId } = body;
+
+  const volunteerId = event.requestContext?.authorizer?.jwt?.claims?.sub ?? body.volunteerId;
+
+  // Fetch bundle, old request, and target request
+  const bundleRes = await ddb.send(new GetCommand({ TableName: TABLES.BUNDLES, Key: { bundleId } }));
+  const bundle = bundleRes.Item;
+  if (!bundle) return err(404, "Bundle not found");
+  if (!["CLAIMED", "PICKED_UP"].includes(bundle.status)) {
+    return err(409, "Bundle must be CLAIMED or PICKED_UP to redirect");
+  }
+  if (volunteerId && bundle.claimedBy && bundle.claimedBy !== volunteerId) {
+    return err(403, "Not authorized to redirect this bundle");
+  }
+
+  const oldRequestId = bundle.requestId;
+  if (!oldRequestId) return err(409, "Bundle has no associated request to redirect from");
+
+  const [oldReqRes, targetReqRes] = await Promise.all([
+    ddb.send(new GetCommand({ TableName: TABLES.REQUESTS, Key: { requestId: oldRequestId } })),
+    ddb.send(new GetCommand({ TableName: TABLES.REQUESTS, Key: { requestId: targetRequestId } })),
+  ]);
+
+  const oldRequest = oldReqRes.Item;
+  const targetRequest = targetReqRes.Item;
+  if (!targetRequest) return err(404, "Target request not found");
+  if (!["OPEN", "PARTIALLY_FULFILLED"].includes(targetRequest.status)) {
+    return err(409, "Target request is not open for fulfillment");
+  }
+  if (targetRequest.itemType !== bundle.itemType) {
+    return err(409, `Item type mismatch: bundle is ${bundle.itemType}, request needs ${targetRequest.itemType}`);
+  }
+  if ((targetRequest.qtyCommitted ?? 0) + bundle.quantity > targetRequest.qtyNeeded) {
+    return err(409, "Target request does not have enough remaining capacity for this bundle");
+  }
+
+  const now = new Date().toISOString();
+  const newTargetQtyCommitted = (targetRequest.qtyCommitted ?? 0) + bundle.quantity;
+  const newTargetStatus = newTargetQtyCommitted >= targetRequest.qtyNeeded ? "FULFILLED" : "PARTIALLY_FULFILLED";
+
+  try {
+    await rawClient.send(
+      new TransactWriteItemsCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: TABLES.BUNDLES,
+              Key: marshall({ bundleId }),
+              UpdateExpression: "SET requestId = :newReq, needsReview = :false, updatedAt = :now",
+              ConditionExpression: "#status IN (:claimed, :pickedUp) AND requestId = :oldReq",
+              ExpressionAttributeNames: { "#status": "status" },
+              ExpressionAttributeValues: marshall({
+                ":newReq": targetRequestId,
+                ":false": false,
+                ":now": now,
+                ":claimed": "CLAIMED",
+                ":pickedUp": "PICKED_UP",
+                ":oldReq": oldRequestId,
+              }),
+            },
+          },
+          {
+            Update: {
+              TableName: TABLES.REQUESTS,
+              Key: marshall({ requestId: oldRequestId }),
+              UpdateExpression: "SET qtyCommitted = if_not_exists(qtyCommitted, :zero) - :qty, updatedAt = :now",
+              ConditionExpression: "attribute_exists(requestId)",
+              ExpressionAttributeValues: marshall({
+                ":qty": bundle.quantity,
+                ":zero": 0,
+                ":now": now,
+              }),
+            },
+          },
+          {
+            Update: {
+              TableName: TABLES.REQUESTS,
+              Key: marshall({ requestId: targetRequestId }),
+              UpdateExpression: "SET qtyCommitted = :newQty, #status = :newStatus, updatedAt = :now",
+              ConditionExpression: "attribute_exists(requestId) AND qtyCommitted + :qty <= qtyNeeded AND #status <> :cancelled",
+              ExpressionAttributeNames: { "#status": "status" },
+              ExpressionAttributeValues: marshall({
+                ":newQty": newTargetQtyCommitted,
+                ":newStatus": newTargetStatus,
+                ":qty": bundle.quantity,
+                ":cancelled": "CANCELLED",
+                ":now": now,
+              }),
+            },
+          },
+        ],
+      })
+    );
+  } catch (e) {
+    if (e.name === "TransactionCanceledException") {
+      return err(409, "Bundle redirection failed due to concurrent modification or capacity limits.");
+    }
+    throw e;
+  }
+
+  return ok({
+    bundleId,
+    oldRequestId,
+    newRequestId: targetRequestId,
+    status: bundle.status,
+    needsReview: false,
+    message: "Bundle redirected",
+  });
 });
 
 export const myPickups = withErrorHandling(async (event) => {

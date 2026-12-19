@@ -109,6 +109,37 @@ Resources:
             Path: "/bundles/{id}/status"
             Method: POST
 
+  AcknowledgeBundleFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/bundleActions.acknowledge
+      CodeUri: .
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref BundlesTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: "/bundles/{id}/acknowledge"
+            Method: POST
+
+  RedirectBundleFn:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/bundleActions.redirect
+      CodeUri: .
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref BundlesTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref RequestsTable }
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: "/bundles/{id}/redirect"
+            Method: POST
+
   MyPickupsFn:
     Type: AWS::Serverless::Function
     Properties:
