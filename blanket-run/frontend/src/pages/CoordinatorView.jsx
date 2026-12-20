@@ -4,14 +4,14 @@ import { usePolling } from "../hooks/usePolling";
 
 // Member C's lane (section 5): add bundle, stock per collection point.
 export default function CoordinatorView({ session }) {
-  const { data, refetch } = usePolling(() => api.listBundles());
+  const { data, refetch } = usePolling(() => api.getBundles());
   const [places, setPlaces] = useState([]);
   const [form, setForm] = useState({ collectionPointId: "", itemType: "Blanket", quantity: 5 });
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState(null);
 
   useEffect(() => {
-    api.listPlaces("collection_point").then((p) => {
+    api.getPlaces("collection_point").then((p) => {
       setPlaces(p);
       if (p.length > 0 && !form.collectionPointId) {
         setForm((f) => ({ ...f, collectionPointId: p[0].placeId }));
@@ -19,9 +19,10 @@ export default function CoordinatorView({ session }) {
     }).catch(() => {});
   }, []);
 
-  const bundles = data?.bundles ?? [];
+  const bundles = Array.isArray(data) ? data : (data?.bundles ?? []);
   const byPoint = bundles.reduce((acc, b) => {
-    (acc[b.collectionPointId] ??= []).push(b);
+    const cpId = b.collectionPointId || "unknown";
+    (acc[cpId] ??= []).push(b);
     return acc;
   }, {});
 
