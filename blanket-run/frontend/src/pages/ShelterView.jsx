@@ -1,24 +1,36 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { api } from "../api/client";
 import { usePolling } from "../hooks/usePolling";
 
 // Member C's lane (section 5): create and edit shelter requests.
-// Editing here is what triggers the needs-change flagging on the backend
-// (section 4.4) — PUT /requests/{id} flags any in-flight bundle claimed
-// against it, so the volunteer sees a banner on their next poll.
 export default function ShelterView({ session }) {
   const { data, refetch } = usePolling(() => api.listRequests());
+  const [shelters, setShelters] = useState([]);
+  const [selectedShelterId, setSelectedShelterId] = useState("");
   const [form, setForm] = useState({ itemType: "Blanket", qtyNeeded: 15, urgency: "NORMAL" });
   const [editingId, setEditingId] = useState(null);
   const [message, setMessage] = useState(null);
+
+  useEffect(() => {
+    api.listPlaces("shelter").then((s) => {
+      setShelters(s);
+      if (s.length > 0 && !selectedShelterId) {
+        setSelectedShelterId(s[0].placeId);
+      }
+    }).catch(() => {});
+  }, []);
 
   const requests = data?.requests ?? [];
 
   async function handleCreate(e) {
     e.preventDefault();
+    if (!selectedShelterId) {
+      setMessage({ type: "error", text: "Please select a shelter." });
+      return;
+    }
     setMessage(null);
     try {
-      await api.createRequest({ ...form, shelterId: session.id, qtyNeeded: Number(form.qtyNeeded) });
+      await api.createRequest({ ...form, shelterId: selectedShelterId, qtyNeeded: Number(form.qtyNeeded) });
       setMessage({ type: "ok", text: "Request posted." });
       refetch();
     } catch (err) {
@@ -55,6 +67,18 @@ export default function ShelterView({ session }) {
       <section style={{ marginBottom: "2rem" }}>
         <h2>Post a request</h2>
         <form onSubmit={handleCreate} style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <select
+            value={selectedShelterId}
+            onChange={(e) => setSelectedShelterId(e.target.value)}
+            required
+          >
+            <option value="">Select shelter...</option>
+            {shelters.map((s) => (
+              <option key={s.placeId} value={s.placeId}>
+                {s.name}
+              </option>
+            ))}
+          </select>
           <select value={form.itemType} onChange={(e) => setForm({ ...form, itemType: e.target.value })}>
             {["Blanket", "Jacket", "Sweater", "Sleeping Bag"].map((t) => (
               <option key={t}>{t}</option>
@@ -81,20 +105,19 @@ export default function ShelterView({ session }) {
 
       <section>
         <h2>Our requests</h2>
-        {requests
-          .filter((r) => r.shelterId === session.id)
-          .map((r) => (
-            <div key={r.requestId} style={{ border: "1px solid #ddd", padding: "0.75rem", marginBottom: "0.5rem" }}>
-              <strong>{r.itemType}</strong> — {r.qtyCommitted}/{r.qtyNeeded} committed ({r.urgency}, {r.status})
-              <button
-                style={{ marginLeft: "1rem" }}
-                disabled={editingId === r.requestId}
-                onClick={() => handleQtyEdit(r)}
-              >
-                Edit quantity
-              </button>
-            </div>
-          ))}
+        {requests.length === 0 && <p>No requests yet.</p>}
+        {requests.map((r) => (
+          <div key={r.requestId} style={{ border: "1px solid #ddd", padding: "0.75rem", marginBottom: "0.5rem" }}>
+            <strong>{r.itemType}</strong> — {r.qtyCommitted}/{r.qtyNeeded} committed ({r.urgency}, {r.status}) at {shelters.find((s) => s.placeId === r.shelterId)?.name || r.shelterId}
+            <button
+              style={{ marginLeft: "1rem" }}
+              disabled={editingId === r.requestId}
+              onClick={() => handleQtyEdit(r)}
+            >
+              Edit quantity
+            </button>
+          </div>
+        ))}
       </section>
     </div>
   );
