@@ -46,11 +46,11 @@ export const api = {
   },
   addBundle: async (body) => {
     const res = await request("/bundles", { method: "POST", body });
-    return res.ok ? res.data : res;
+    return res.ok ? (res.data.bundle ?? res.data) : res;
   },
   createBundle: async (body) => {
     const res = await request("/bundles", { method: "POST", body });
-    return res.ok ? res.data : res;
+    return res.ok ? (res.data.bundle ?? res.data) : res;
   },
   claimBundle: (bundleId, body) => request(`/bundles/${bundleId}/claim`, { method: "POST", body }),
   releaseBundle: (bundleId) => request(`/bundles/${bundleId}/release`, { method: "POST" }),
@@ -74,18 +74,20 @@ export const api = {
   },
   createRequest: async (body) => {
     const res = await request("/requests", { method: "POST", body });
-    return res.ok ? res.data : res;
+    return res.ok ? (res.data.request ?? res.data) : res;
   },
   updateRequest: async (requestId, body) => {
     const res = await request(`/requests/${requestId}`, { method: "PUT", body });
-    return res.ok ? res.data : res;
+    return res.ok ? (res.data.request ?? res.data) : res;
   },
   getPlaces: async (type) => {
-    const res = await request("/places", { params: { type } });
-    return res.ok ? (res.data.places || []) : (Array.isArray(res.data) ? res.data : []);
+    const res = await request("/places");
+    const places = res.ok ? (res.data.places || []) : (Array.isArray(res.data) ? res.data : []);
+    return type ? places.filter((p) => p.type === type) : places;
   },
   listPlaces: async (type) => {
-    const res = await request("/places", { params: { type } });
-    return res.ok ? (res.data.places || []) : (Array.isArray(res.data) ? res.data : []);
+    const res = await request("/places");
+    const places = res.ok ? (res.data.places || []) : (Array.isArray(res.data) ? res.data : []);
+    return type ? places.filter((p) => p.type === type) : places;
   },
 };
