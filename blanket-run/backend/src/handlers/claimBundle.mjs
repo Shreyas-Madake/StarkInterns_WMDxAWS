@@ -100,7 +100,7 @@ export const handler = withErrorHandling(async (event) => {
           // the same atomic check, evaluated against the row's state at
           // commit time, not the value we read a moment ago.
           ConditionExpression:
-            "attribute_exists(requestId) AND qtyCommitted + :bundleQty <= qtyNeeded AND #status <> :cancelled",
+            "attribute_exists(requestId) AND qtyCommitted <= qtyNeeded - :bundleQty AND #status <> :cancelled",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: marshall({
             ":bundleQty": bundle.quantity,
