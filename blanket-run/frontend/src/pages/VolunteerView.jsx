@@ -1,214 +1,578 @@
-import { useState, useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { usePolling } from "../hooks/usePolling";
+import "./VolunteerView.css";
 
-// Member B's lane (section 5). Three things here are explicitly "never cut"
-// per section 8: the claim flow, the 409 ("someone just claimed this")
-// handling, and the needs-change banner driven by bundle.needsReview.
+const formatStatus = (status = "") =>
+  String(status)
+    .replaceAll("_", " ")
+    .toLowerCase()
+    .replace(/\b\w/g, (character) => character.toUpperCase());
+
+const getId = (item) => item?.bundleId || item?.id;
+const getRequestId = (request) => request?.requestId || request?.id;
+const getRemaining = (request) =>
+  Math.max(
+    0,
+    Number(request?.qtyNeeded ?? request?.quantityNeeded ?? request?.quantity ?? 0) -
+      Number(request?.qtyCommitted ?? 0)
+  );
+
+const unwrapList = (data, key) => {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.[key])) return data[key];
+  return [];
+};
+
+function StatusBadge({ status }) {
+  return (
+    <span className={`vr-status vr-status--${String(status || "default").toLowerCase()}`}>
+      {formatStatus(status || "Available")}
+    </span>
+  );
+}
+
+function EmptyState({ icon = "📦", title, description }) {
+  return (
+    <div className="vr-empty">
+      <span className="vr-empty__icon">{icon}</span>
+      <strong>{title}</strong>
+      <p>{description}</p>
+    </div>
+  );
+}
+
+function ErrorState({ message, onRetry }) {
+  return (
+    <div className="vr-error">
+      <div>
+        <strong>We couldn't load this information</strong>
+        <p>{message || "Please try again."}</p>
+      </div>
+      <button className="vr-button vr-button--light" onClick={onRetry}>
+        Try again
+      </button>
+    </div>
+  );
+}
+
+// The shared API client returns a result object for HTTP 409 instead of
+// throwing. Convert unsuccessful results into errors so the UI never reports
+// a failed claim/action as successful.
+function ensureRequestSucceeded(result) {
+  if (result?.ok === false || result?.status === 409) {
+    const error = new Error(
+      result.error || result.data?.error || "The request could not be completed."
+    );
+    error.status = result.status;
+    error.data = result.data || result;
+    throw error;
+  }
+  return result;
+}
+
 export default function VolunteerView({ session }) {
   const bundlesPoll = usePolling(() => api.listBundles());
   const requestsPoll = usePolling(() => api.listRequests());
-  const pickupsPoll = usePolling(() => api.myPickups(session.id));
+  const pickupsPoll = usePolling(() => api.myPickups(session?.id));
 
-  const [claimNotice, setClaimNotice] = useState(null);
-  const [selectedRequestByBundle, setSelectedRequestByBundle] = useState({});
-  const [redirectRequestByBundle, setRedirectRequestByBundle] = useState({});
+  const [search, setSearch] = useState("");
+  const [itemFilter, setItemFilter] = useState("ALL");
+  const [pickupFilter, setPickupFilter] = useState("ALL");
+  const [sort, setSort] = useState("DEFAULT");
+  const [selectedRequest, setSelectedRequest] = useState({});
+  const [busyId, setBusyId] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [error, setError] = useState("");
   const [places, setPlaces] = useState([]);
 
   useEffect(() => {
-    api.getPlaces().then(setPlaces).catch(() => {});
+    let active = true;
+    api
+      .getPlaces()
+      .then((result) => {
+        if (active) setPlaces(Array.isArray(result) ? result : []);
+      })
+      .catch(() => {
+        if (active) setPlaces([]);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const available = Array.isArray(bundlesPoll.data) ? bundlesPoll.data.filter((b) => b.status === "AVAILABLE") : ((bundlesPoll.data?.bundles ?? []).filter((b) => b.status === "AVAILABLE"));
-  const requestsList = Array.isArray(requestsPoll.data) ? requestsPoll.data : (requestsPoll.data?.requests ?? []);
-  const myPickups = Array.isArray(pickupsPoll.data) ? pickupsPoll.data : (pickupsPoll.data?.pickups ?? []);
+  const bundles = unwrapList(bundlesPoll.data, "bundles");
+  const requests = unwrapList(requestsPoll.data, "requests");
+  const pickups = unwrapList(pickupsPoll.data, "pickups");
 
-  async function handleClaim(bundle) {
-    const requestId = selectedRequestByBundle[bundle.bundleId];
+  const placeName = (placeId) =>
+    places.find((place) => place.placeId === placeId)?.name || placeId || "To be confirmed";
+
+  const available = useMemo(
+    () => bundles.filter((bundle) => String(bundle.status).toUpperCase() === "AVAILABLE"),
+    [bundles]
+  );
+
+  const openRequests = useMemo(
+    () =>
+      requests.filter((request) => {
+        const status = String(request.status || "").toUpperCase();
+        return (
+          !["FULFILLED", "CANCELLED", "CLOSED"].includes(status) &&
+          getRemaining(request) > 0
+        );
+      }),
+    [requests]
+  );
+
+  const filteredBundles = useMemo(() => {
+    let list = available.filter((bundle) => {
+      const collectionPoint = placeName(bundle.collectionPointId);
+      const text =
+        `${bundle.itemType || ""} ${bundle.collectionPointName || ""} ${collectionPoint} ${bundle.collectionPointId || ""}`.toLowerCase();
+
+      return (
+        text.includes(search.toLowerCase()) &&
+        (itemFilter === "ALL" || String(bundle.itemType).toUpperCase() === itemFilter)
+      );
+    });
+
+    if (sort === "LOW") {
+      list = [...list].sort((a, b) => Number(a.quantity) - Number(b.quantity));
+    }
+    if (sort === "HIGH") {
+      list = [...list].sort((a, b) => Number(b.quantity) - Number(a.quantity));
+    }
+    return list;
+  }, [available, search, itemFilter, sort, places]);
+
+  const filteredPickups = pickups.filter((pickup) => {
+    const status = String(pickup.status || "").toUpperCase();
+    if (pickupFilter === "ACTIVE") return status !== "DELIVERED";
+    if (pickupFilter === "DELIVERED") return status === "DELIVERED";
+    return true;
+  });
+
+  async function refreshAll() {
+    await Promise.all([
+      bundlesPoll.refetch(),
+      requestsPoll.refetch(),
+      pickupsPoll.refetch(),
+    ]);
+  }
+
+  async function runAction(id, action, successMessage) {
+    setBusyId(id);
+    setError("");
+    setNotice(null);
+
+    try {
+      const result = await action();
+      ensureRequestSucceeded(result);
+      setNotice(successMessage);
+      await refreshAll();
+    } catch (actionError) {
+      setError(
+        actionError.status === 409
+          ? "This bundle or shelter request has just changed. The latest information has been refreshed; please try again."
+          : actionError.message || "The action couldn't be completed."
+      );
+      await refreshAll();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function claim(bundle) {
+    const id = getId(bundle);
+    const requestId = selectedRequest[id];
+
     if (!requestId) {
-      setClaimNotice({ type: "error", text: "Pick a request to claim this bundle for first." });
+      setError("Choose a matching shelter request before claiming.");
       return;
     }
-    try {
-      await api.claimBundle(bundle.bundleId, { requestId, volunteerId: session.id });
-      setClaimNotice({ type: "ok", text: `Claimed ${bundle.itemType} × ${bundle.quantity}.` });
-      bundlesPoll.refetch();
-      pickupsPoll.refetch();
-    } catch (err) {
-      if (err.status === 409 && err.data?.code === "BUNDLE_ALREADY_CLAIMED") {
-        setClaimNotice({
-          type: "error",
-          text: `Someone just claimed this. Other ${err.data.itemType} bundles are listed below.`,
-        });
-        bundlesPoll.refetch();
-      } else {
-        setClaimNotice({ type: "error", text: err.message });
-      }
+
+    runAction(
+      id,
+      () => api.claimBundle(id, { requestId, volunteerId: session?.id }),
+      "Bundle claimed successfully. It has been added to My Pickups."
+    );
+  }
+
+  function release(bundle) {
+    const id = getId(bundle);
+    if (!window.confirm("Release this bundle? It will become available to other volunteers.")) {
+      return;
     }
+    runAction(id, () => api.releaseBundle(id), "Bundle released and made available again.");
   }
 
-  async function handleRelease(bundleId) {
-    await api.releaseBundle(bundleId);
-    pickupsPoll.refetch();
-    bundlesPoll.refetch();
+  function advance(bundle) {
+    const id = getId(bundle);
+    const currentStatus = String(bundle.status || "").toUpperCase();
+    const next = currentStatus === "CLAIMED" ? "PICKED_UP" : "DELIVERED";
+
+    if (!window.confirm(`Mark this pickup as ${formatStatus(next)}?`)) return;
+
+    runAction(
+      id,
+      () => api.updateBundleStatus(id, next),
+      `Pickup marked ${formatStatus(next)}.`
+    );
   }
 
-  async function handleAdvanceStatus(bundle) {
-    const next = bundle.status === "CLAIMED" ? "PICKED_UP" : "DELIVERED";
-    await api.updateBundleStatus(bundle.bundleId, next);
-    pickupsPoll.refetch();
+  function acknowledge(bundle) {
+    const id = getId(bundle);
+    runAction(
+      id,
+      () => api.acknowledgeBundle(id, { volunteerId: session?.id }),
+      "Change acknowledged. You can continue with this pickup."
+    );
   }
 
-  async function handleContinue(bundle) {
-    try {
-      await api.acknowledgeBundle(bundle.bundleId, { volunteerId: session.id });
-      pickupsPoll.refetch();
-    } catch (err) {
-      setClaimNotice({ type: "error", text: err.message });
-    }
-  }
+  function redirect(bundle) {
+    const id = getId(bundle);
+    const targetRequestId = selectedRequest[`redirect-${id}`];
 
-  async function handleRedirect(bundle) {
-    const targetRequestId = redirectRequestByBundle[bundle.bundleId];
     if (!targetRequestId) {
-      setClaimNotice({ type: "error", text: "Select a target request to redirect this bundle to." });
+      setError("Choose another eligible shelter request first.");
       return;
     }
-    try {
-      await api.redirectBundle(bundle.bundleId, { targetRequestId, volunteerId: session.id });
-      setClaimNotice({ type: "ok", text: "Bundle successfully redirected." });
-      pickupsPoll.refetch();
-      requestsPoll.refetch();
-      bundlesPoll.refetch();
-    } catch (err) {
-      setClaimNotice({ type: "error", text: err.message || "Redirect failed." });
-    }
+
+    runAction(
+      id,
+      () => api.redirectBundle(id, { targetRequestId, volunteerId: session?.id }),
+      "Pickup redirected to the selected shelter."
+    );
   }
+
+  const loading = bundlesPoll.loading || requestsPoll.loading || pickupsPoll.loading;
+  const firstError = bundlesPoll.error || requestsPoll.error || pickupsPoll.error;
 
   return (
-    <div style={{ fontFamily: "system-ui, sans-serif", padding: "1.5rem" }}>
-      <h1>Volunteer — {session.name}</h1>
-
-      {claimNotice && (
-        <p style={{ color: claimNotice.type === "error" ? "crimson" : "green" }}>{claimNotice.text}</p>
-      )}
-
-      <section style={{ marginBottom: "2rem" }}>
-        <h2>My pickups</h2>
-        {myPickups.length === 0 && <p>No active pickups.</p>}
-        {myPickups.map((b) => {
-          const eligibleRequests = requestsList.filter((r) => {
-            if (r.requestId === b.requestId) return false;
-            if (r.itemType !== b.itemType) return false;
-            if (r.status !== "OPEN" && r.status !== "PARTIALLY_FULFILLED") return false;
-            const remaining = Number(r.qtyNeeded) - Number(r.qtyCommitted ?? 0);
-            return remaining >= Number(b.quantity);
-          });
-
-          return (
-            <div
-              key={b.bundleId}
-              style={{
-                border: b.needsReview ? "2px solid #d97706" : "1px solid #ddd",
-                padding: "0.75rem",
-                marginBottom: "0.75rem",
-                borderRadius: "8px",
-                background: b.needsReview ? "#fffbeb" : "#fff",
-              }}
-            >
-              {b.needsReview && (
-                <div style={{ background: "#fef3c7", padding: "0.5rem", marginBottom: "0.5rem", borderRadius: "4px" }}>
-                  <strong>This request changed.</strong> Decide: Continue, Redirect, or Release.
-                </div>
-              )}
-              <strong>{b.itemType}</strong> × {b.quantity} — <em>{b.status}</em>
-              <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-                {["CLAIMED", "PICKED_UP"].includes(b.status) && (
-                  <button onClick={() => handleAdvanceStatus(b)}>
-                    Mark {b.status === "CLAIMED" ? "picked up" : "delivered"}
-                  </button>
-                )}
-                {b.status === "CLAIMED" && (
-                  <button onClick={() => handleRelease(b.bundleId)}>
-                    Release
-                  </button>
-                )}
-                {b.needsReview && (
-                  <>
-                    <button onClick={() => handleContinue(b)} style={{ background: "#16a34a", color: "#fff" }}>
-                      Continue
-                    </button>
-                    <div style={{ display: "flex", gap: "0.3rem", alignItems: "center", marginTop: "0.5rem", width: "100%" }}>
-                      <select
-                        value={redirectRequestByBundle[b.bundleId] ?? ""}
-                        onChange={(e) =>
-                          setRedirectRequestByBundle({ ...redirectRequestByBundle, [b.bundleId]: e.target.value })
-                        }
-                        style={{ padding: "4px" }}
-                      >
-                        <option value="">Select request to redirect...</option>
-                        {eligibleRequests.map((r) => {
-                          const shelter = places.find((p) => p.placeId === r.shelterId);
-                          const shelterName = shelter ? shelter.name : r.shelterId;
-                          return (
-                            <option key={r.requestId} value={r.requestId}>
-                              {r.itemType} — {r.qtyCommitted ?? 0}/{r.qtyNeeded} — {shelterName} ({r.urgency})
-                            </option>
-                          );
-                        })}
-                      </select>
-                      <button
-                        onClick={() => handleRedirect(b)}
-                        disabled={eligibleRequests.length === 0 || !redirectRequestByBundle[b.bundleId]}
-                      >
-                        Redirect
-                      </button>
-                    </div>
-                    {eligibleRequests.length === 0 && (
-                      <p style={{ fontSize: "0.85rem", color: "#6b7280", margin: "2px 0 0" }}>
-                        No other open matching requests available.
-                      </p>
-                    )}
-                  </>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </section>
-
-      <section>
-        <h2>Available bundles</h2>
-        {available.map((b) => (
-          <div key={b.bundleId} style={{ border: "1px solid #ddd", padding: "0.75rem", marginBottom: "0.5rem", borderRadius: "8px" }}>
-            <strong>{b.itemType}</strong> × {b.quantity} @ {places.find((p) => p.placeId === b.collectionPointId)?.name || b.collectionPointId}
-            <div style={{ marginTop: "0.5rem" }}>
-              <select
-                value={selectedRequestByBundle[b.bundleId] ?? ""}
-                onChange={(e) =>
-                  setSelectedRequestByBundle({ ...selectedRequestByBundle, [b.bundleId]: e.target.value })
-                }
-              >
-                <option value="">Claim for request...</option>
-                {requestsList
-                  .filter((r) => r.itemType === b.itemType && (r.status === "OPEN" || r.status === "PARTIALLY_FULFILLED"))
-                  .map((r) => {
-                    const shelter = places.find((p) => p.placeId === r.shelterId);
-                    const shelterName = shelter ? shelter.name : r.shelterId;
-                    return (
-                      <option key={r.requestId} value={r.requestId}>
-                        {r.itemType} needed: {Number(r.qtyNeeded) - Number(r.qtyCommitted ?? 0)} more at {shelterName} ({r.urgency})
-                      </option>
-                    );
-                  })}
-              </select>
-              <button style={{ marginLeft: "0.5rem" }} onClick={() => handleClaim(b)}>
-                Claim
-              </button>
+    <div className="volunteer-portal">
+      <header className="vr-topbar">
+        <div className="vr-brand">
+          <div className="vr-brand__mark">❄</div>
+          <div>
+            <div className="vr-brand__name">Blanket Run</div>
+            <div className="vr-brand__tagline">WARMTH IN EVERY DELIVERY</div>
+          </div>
+        </div>
+        <div className="vr-topbar__right">
+          <span className="vr-live"><i /> Live dashboard</span>
+          <div className="vr-user">
+            <span className="vr-user__avatar">
+              {(session?.name || "V").charAt(0).toUpperCase()}
+            </span>
+            <div>
+              <small>Volunteer</small>
+              <strong>{session?.name || "Volunteer"}</strong>
             </div>
           </div>
-        ))}
-      </section>
+        </div>
+      </header>
+
+      <main className="vr-main">
+        <section className="vr-welcome">
+          <div>
+            <p className="vr-eyebrow">VOLUNTEER WORKSPACE</p>
+            <h1>Good to see you, {session?.name || "Volunteer"}.</h1>
+            <p>Help move essential supplies to the people who need them.</p>
+          </div>
+          <button className="vr-button vr-button--dark" onClick={refreshAll}>
+            ↻ Refresh data
+          </button>
+        </section>
+
+        {notice && (
+          <div className="vr-notice">
+            ✓ {notice}
+            <button onClick={() => setNotice(null)} aria-label="Dismiss notice">×</button>
+          </div>
+        )}
+        {error && (
+          <div className="vr-alert">
+            {error}
+            <button onClick={() => setError("")} aria-label="Dismiss error">×</button>
+          </div>
+        )}
+        {firstError && <ErrorState message={String(firstError)} onRetry={refreshAll} />}
+
+        <section className="vr-stats">
+          <article className="vr-stat">
+            <span>AVAILABLE BUNDLES</span>
+            <strong>{available.length}</strong>
+            <small>Ready for collection</small>
+          </article>
+          <article className="vr-stat">
+            <span>MY PICKUPS</span>
+            <strong>{pickups.filter((pickup) => pickup.status !== "DELIVERED").length}</strong>
+            <small>Active assignments</small>
+          </article>
+          <article className="vr-stat">
+            <span>DELIVERED</span>
+            <strong>{pickups.filter((pickup) => pickup.status === "DELIVERED").length}</strong>
+            <small>Completed pickups</small>
+          </article>
+        </section>
+
+        <section className="vr-section">
+          <div className="vr-section__heading">
+            <div>
+              <p className="vr-eyebrow">FIND A PICKUP</p>
+              <h2>Available bundles</h2>
+              <p>Choose a bundle and match it with an open shelter request.</p>
+            </div>
+            <span className="vr-count">{filteredBundles.length} available</span>
+          </div>
+
+          <div className="vr-toolbar">
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search item or collection point…"
+            />
+            <select value={itemFilter} onChange={(event) => setItemFilter(event.target.value)}>
+              <option value="ALL">All item types</option>
+              <option value="BLANKET">Blankets</option>
+              <option value="CLOTHES">Clothes</option>
+              <option value="FOOD">Food</option>
+              <option value="OTHER">Other</option>
+            </select>
+            <select value={sort} onChange={(event) => setSort(event.target.value)}>
+              <option value="DEFAULT">Default order</option>
+              <option value="LOW">Quantity: low to high</option>
+              <option value="HIGH">Quantity: high to low</option>
+            </select>
+          </div>
+
+          {loading && !bundlesPoll.data ? (
+            <div className="vr-loading">Loading available bundles…</div>
+          ) : filteredBundles.length === 0 ? (
+            <EmptyState
+              title="No matching bundles"
+              description="Try changing your search or filters. Check back soon for new donations."
+            />
+          ) : (
+            <div className="vr-grid">
+              {filteredBundles.map((bundle, index) => {
+                const id = getId(bundle);
+                const matches = openRequests.filter(
+                  (request) =>
+                    String(request.itemType).toUpperCase() ===
+                      String(bundle.itemType).toUpperCase() &&
+                    getRequestId(request) !== bundle.requestId
+                );
+
+                return (
+                  <article className="vr-card" key={id || index}>
+                    <div className="vr-card__top">
+                      <span className="vr-item-icon">📦</span>
+                      <StatusBadge status="AVAILABLE" />
+                    </div>
+                    <h3>{formatStatus(bundle.itemType || "Supply bundle")}</h3>
+                    <p className="vr-card__muted">
+                      Collection point:{" "}
+                      {bundle.collectionPointName || placeName(bundle.collectionPointId)}
+                    </p>
+                    <div className="vr-quantity">
+                      <strong>{bundle.quantity ?? "—"}</strong>
+                      <span>units available</span>
+                    </div>
+                    <label className="vr-field">
+                      Shelter request
+                      <select
+                        value={selectedRequest[id] || ""}
+                        onChange={(event) =>
+                          setSelectedRequest((old) => ({ ...old, [id]: event.target.value }))
+                        }
+                      >
+                        <option value="">Select matching request</option>
+                        {matches.map((request, requestIndex) => (
+                          <option
+                            key={getRequestId(request) || requestIndex}
+                            value={getRequestId(request)}
+                          >
+                            {placeName(request.shelterId)} ·{" "}
+                            {getRemaining(request)} needed
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      className="vr-button vr-button--primary vr-button--full"
+                      disabled={busyId === id || !matches.length}
+                      onClick={() => claim(bundle)}
+                    >
+                      {busyId === id
+                        ? "Processing…"
+                        : matches.length
+                          ? "Claim bundle"
+                          : "No matching requests"}
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="vr-section">
+          <div className="vr-section__heading">
+            <div>
+              <p className="vr-eyebrow">YOUR ASSIGNMENTS</p>
+              <h2>My pickups</h2>
+              <p>Track collection and delivery progress.</p>
+            </div>
+          </div>
+
+          <div className="vr-tabs">
+            {[
+              ["ALL", "All pickups"],
+              ["ACTIVE", "Active"],
+              ["DELIVERED", "Delivered"],
+            ].map(([value, label]) => (
+              <button
+                key={value}
+                className={pickupFilter === value ? "is-active" : ""}
+                onClick={() => setPickupFilter(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {filteredPickups.length === 0 ? (
+            <EmptyState
+              icon="🧤"
+              title="No pickups here yet"
+              description="Claim an available bundle to see your assignments here."
+            />
+          ) : (
+            <div className="vr-pickup-list">
+              {filteredPickups.map((pickup, index) => {
+                const id = getId(pickup);
+                const needsReview = Boolean(pickup.needsReview);
+                const candidates = openRequests.filter((request) => {
+                  const status = String(request.status || "").toUpperCase();
+                  return (
+                    getRequestId(request) !== pickup.requestId &&
+                    String(request.itemType).toUpperCase() ===
+                      String(pickup.itemType).toUpperCase() &&
+                    ["OPEN", "PARTIALLY_FULFILLED"].includes(status) &&
+                    getRemaining(request) >= Number(pickup.quantity)
+                  );
+                });
+
+                return (
+                  <article className="vr-pickup" key={id || index}>
+                    <div className="vr-pickup__main">
+                      <div className="vr-item-icon">🧤</div>
+                      <div>
+                        <h3>{formatStatus(pickup.itemType || "Supply bundle")}</h3>
+                        <p>
+                          {pickup.quantity ?? "—"} units ·{" "}
+                          {pickup.collectionPointName || placeName(pickup.collectionPointId)}
+                        </p>
+                        <small>Request: {pickup.requestId || "Not specified"}</small>
+                      </div>
+                    </div>
+
+                    <div className="vr-pickup__actions">
+                      <StatusBadge status={pickup.status} />
+
+                      {needsReview && (
+                        <div className="vr-review">
+                          <strong>Request changed</strong>
+                          <p>
+                            The shelter updated its requirements. Choose how to proceed.
+                          </p>
+                          <button
+                            className="vr-button vr-button--light"
+                            disabled={busyId === id}
+                            onClick={() => acknowledge(pickup)}
+                          >
+                            Continue with pickup
+                          </button>
+                          <div className="vr-redirect">
+                            <select
+                              value={selectedRequest[`redirect-${id}`] || ""}
+                              onChange={(event) =>
+                                setSelectedRequest((old) => ({
+                                  ...old,
+                                  [`redirect-${id}`]: event.target.value,
+                                }))
+                              }
+                            >
+                              <option value="">Choose another shelter</option>
+                              {candidates.map((request, requestIndex) => (
+                                <option
+                                  key={getRequestId(request) || requestIndex}
+                                  value={getRequestId(request)}
+                                >
+                                  {formatStatus(request.itemType)} —{" "}
+                                  {request.qtyCommitted ?? 0}/{request.qtyNeeded} —{" "}
+                                  {placeName(request.shelterId)}
+                                  {request.urgency ? ` (${request.urgency})` : ""}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              className="vr-button vr-button--light"
+                              disabled={busyId === id || !candidates.length}
+                              onClick={() => redirect(pickup)}
+                            >
+                              Redirect
+                            </button>
+                          </div>
+                          {candidates.length === 0 && (
+                            <small>No other open matching requests have enough remaining capacity.</small>
+                          )}
+                        </div>
+                      )}
+
+                      {!needsReview && pickup.status === "CLAIMED" && (
+                        <>
+                          <button
+                            className="vr-button vr-button--primary"
+                            disabled={busyId === id}
+                            onClick={() => advance(pickup)}
+                          >
+                            Mark picked up
+                          </button>
+                          <button
+                            className="vr-link-button"
+                            disabled={busyId === id}
+                            onClick={() => release(pickup)}
+                          >
+                            Release
+                          </button>
+                        </>
+                      )}
+
+                      {!needsReview && pickup.status === "PICKED_UP" && (
+                        <button
+                          className="vr-button vr-button--primary"
+                          disabled={busyId === id}
+                          onClick={() => advance(pickup)}
+                        >
+                          Mark delivered
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <footer className="vr-footer">
+          Every pickup brings warmth a little closer. Thank you for volunteering.
+        </footer>
+      </main>
     </div>
   );
 }
