@@ -1,7 +1,3 @@
-// Thin fetch wrapper. Every handler-facing call goes through here so the
-// base URL and auth header are set in exactly one place. Swap the env var
-// once the real API Gateway URL exists (and once Cognito is wired, inject
-// the ID token in getAuthHeader()).
 const BASE_URL = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") || "/api";
 
 function getAuthHeader() {
@@ -10,7 +6,6 @@ function getAuthHeader() {
 }
 
 async function request(path, { method = "GET", body, params } = {}) {
-  // If using live API, just use the absolute URL directly
   const isLocal = BASE_URL === "/api";
   const url = new URL(BASE_URL + path, isLocal ? window.location.origin : undefined);
 
@@ -30,7 +25,7 @@ async function request(path, { method = "GET", body, params } = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 409) {
-        return { ok: false, status: 409, error: data.error, alternatives: data.alternatives };
+        return { ok: false, status: 409, error: data.error, alternatives: data.alternatives, data };
     }
     const error = new Error(data.error || `Request failed (${res.status})`);
     error.status = res.status;
@@ -41,28 +36,58 @@ async function request(path, { method = "GET", body, params } = {}) {
 }
 
 export const api = {
+  getBundles: async (collectionPointId) => {
+    const res = await request("/bundles", { params: { collectionPointId } });
+    return res.ok ? (res.data.bundles || []) : (Array.isArray(res.data) ? res.data : []);
+  },
   listBundles: async (collectionPointId) => {
     const res = await request("/bundles", { params: { collectionPointId } });
-    return res.ok ? (res.data.bundles || []) : res;
+    return res.ok ? (res.data.bundles || []) : (Array.isArray(res.data) ? res.data : []);
   },
-  // ... update others to normalize array
-  createBundle: (body) => request("/bundles", { method: "POST", body }),
+  addBundle: async (body) => {
+    const res = await request("/bundles", { method: "POST", body });
+    return res.ok ? (res.data.bundle ?? res.data) : res;
+  },
+  createBundle: async (body) => {
+    const res = await request("/bundles", { method: "POST", body });
+    return res.ok ? (res.data.bundle ?? res.data) : res;
+  },
   claimBundle: (bundleId, body) => request(`/bundles/${bundleId}/claim`, { method: "POST", body }),
   releaseBundle: (bundleId) => request(`/bundles/${bundleId}/release`, { method: "POST" }),
   updateBundleStatus: (bundleId, status) =>
     request(`/bundles/${bundleId}/status`, { method: "POST", body: { status } }),
+  acknowledgeBundle: (bundleId, body) =>
+    request(`/bundles/${bundleId}/acknowledge`, { method: "POST", body }),
+  redirectBundle: (bundleId, body) =>
+    request(`/bundles/${bundleId}/redirect`, { method: "POST", body }),
   myPickups: async (volunteerId) => {
     const res = await request("/me/pickups", { params: { volunteerId } });
-    return res.ok ? (res.data.pickups || []) : res;
+    return res.ok ? (res.data.pickups || []) : (Array.isArray(res.data) ? res.data : []);
+  },
+  getRequests: async (shelterId) => {
+    const res = await request("/requests", { params: { shelterId } });
+    return res.ok ? (res.data.requests || []) : (Array.isArray(res.data) ? res.data : []);
   },
   listRequests: async (shelterId) => {
     const res = await request("/requests", { params: { shelterId } });
-    return res.ok ? (res.data.requests || []) : res;
+    return res.ok ? (res.data.requests || []) : (Array.isArray(res.data) ? res.data : []);
   },
-  createRequest: (body) => request("/requests", { method: "POST", body }),
-  updateRequest: (requestId, body) => request(`/requests/${requestId}`, { method: "PUT", body }),
+  createRequest: async (body) => {
+    const res = await request("/requests", { method: "POST", body });
+    return res.ok ? (res.data.request ?? res.data) : res;
+  },
+  updateRequest: async (requestId, body) => {
+    const res = await request(`/requests/${requestId}`, { method: "PUT", body });
+    return res.ok ? (res.data.request ?? res.data) : res;
+  },
+  getPlaces: async (type) => {
+    const res = await request("/places");
+    const places = res.ok ? (res.data.places || []) : (Array.isArray(res.data) ? res.data : []);
+    return type ? places.filter((p) => p.type === type) : places;
+  },
   listPlaces: async (type) => {
-    const res = await request("/places", { params: { type } });
-    return res.ok ? (res.data.places || []) : res;
+    const res = await request("/places");
+    const places = res.ok ? (res.data.places || []) : (Array.isArray(res.data) ? res.data : []);
+    return type ? places.filter((p) => p.type === type) : places;
   },
 };

@@ -69,6 +69,7 @@ export const handler = withErrorHandling(async (event) => {
 
   const claimId = ulid();
   const now = new Date().toISOString();
+  const maxAllowed = request.qtyNeeded - bundle.quantity;
 
   const command = new TransactWriteItemsCommand({
     TransactItems: [
@@ -100,15 +101,17 @@ export const handler = withErrorHandling(async (event) => {
           // the same atomic check, evaluated against the row's state at
           // commit time, not the value we read a moment ago.
           ConditionExpression:
-            "attribute_exists(requestId) AND qtyCommitted <= qtyNeeded - :bundleQty AND #status <> :cancelled",
+            "attribute_exists(requestId) AND qtyCommitted <= :maxAllowed AND #status <> :cancelled",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: marshall({
             ":bundleQty": bundle.quantity,
+            ":maxAllowed": maxAllowed,
             ":newStatus":
               (request.qtyCommitted ?? 0) + bundle.quantity >= request.qtyNeeded
                 ? "FULFILLED"
                 : "PARTIALLY_FULFILLED",
             ":cancelled": "CANCELLED",
+            ":now": now,
           }),
         },
       },
