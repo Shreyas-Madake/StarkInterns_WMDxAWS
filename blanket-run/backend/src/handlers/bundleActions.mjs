@@ -26,6 +26,20 @@ export const release = withErrorHandling(async (event) => {
   if (!bundle) return err(404, "Bundle not found");
   if (bundle.status !== "CLAIMED") return err(409, "Bundle is not claimed.");
 
+  const oldReqRes = await ddb.send(
+    new GetCommand({ TableName: TABLES.REQUESTS, Key: { requestId: bundle.requestId } })
+  );
+  const oldRequest = oldReqRes.Item;
+  const newOldQty = Math.max(0, (oldRequest?.qtyCommitted ?? 0) - bundle.quantity);
+  const newOldStatus =
+    oldRequest?.status === "CANCELLED"
+      ? "CANCELLED"
+      : newOldQty >= (oldRequest?.qtyNeeded ?? 0)
+        ? "FULFILLED"
+        : newOldQty > 0
+          ? "PARTIALLY_FULFILLED"
+          : "OPEN";
+
   const now = new Date().toISOString();
   try {
       await rawClient.send(new TransactWriteItemsCommand({
@@ -44,9 +58,10 @@ export const release = withErrorHandling(async (event) => {
                   Update: {
                       TableName: TABLES.REQUESTS,
                       Key: marshall({ requestId: bundle.requestId }),
-                      UpdateExpression: "SET qtyCommitted = if_not_exists(qtyCommitted, :zero) - :qty, updatedAt = :now",
-                      ConditionExpression: "attribute_exists(requestId)",
-                      ExpressionAttributeValues: marshall({ ":qty": bundle.quantity, ":zero": 0, ":now": now })
+                      UpdateExpression: "SET qtyCommitted = qtyCommitted - :qty, #status = :newStatus, updatedAt = :now",
+                      ConditionExpression: "attribute_exists(requestId) AND qtyCommitted >= :qty",
+                      ExpressionAttributeNames: { "#status": "status" },
+                      ExpressionAttributeValues: marshall({ ":qty": bundle.quantity, ":newStatus": newOldStatus, ":now": now })
                   }
               }
           ]
@@ -82,10 +97,10 @@ export const updateStatus = withErrorHandling(async (event) => {
       new UpdateCommand({
         TableName: TABLES.BUNDLES,
         Key: { bundleId },
-        UpdateExpression: "SET #status = :target, updatedAt = :now, needsReview = :false",
+        UpdateExpression: "SET #status = :target, updatedAt = :now",
         ConditionExpression: "#status = :required",
         ExpressionAttributeNames: { "#status": "status" },
-        ExpressionAttributeValues: { ":target": target, ":required": requiredCurrent, ":now": now, ":false": false },
+        ExpressionAttributeValues: { ":target": target, ":required": requiredCurrent, ":now": now },
         ReturnValues: "ALL_NEW",
       })
     );
@@ -158,6 +173,9 @@ export const redirect = withErrorHandling(async (event) => {
 
   const oldRequestId = bundle.requestId;
   if (!oldRequestId) return err(409, "Bundle has no associated request to redirect from");
+  if (targetRequestId === oldRequestId) {
+    return err(400, "Target request must be different from the current request");
+  }
 
   const [oldReqRes, targetReqRes] = await Promise.all([
     ddb.send(new GetCommand({ TableName: TABLES.REQUESTS, Key: { requestId: oldRequestId } })),
@@ -178,6 +196,15 @@ export const redirect = withErrorHandling(async (event) => {
   }
 
   const now = new Date().toISOString();
+  const newOldQty = Math.max(0, (oldRequest?.qtyCommitted ?? 0) - bundle.quantity);
+  const newOldStatus =
+    oldRequest?.status === "CANCELLED"
+      ? "CANCELLED"
+      : newOldQty >= (oldRequest?.qtyNeeded ?? 0)
+        ? "FULFILLED"
+        : newOldQty > 0
+          ? "PARTIALLY_FULFILLED"
+          : "OPEN";
   const newTargetQtyCommitted = (targetRequest.qtyCommitted ?? 0) + bundle.quantity;
   const newTargetStatus = newTargetQtyCommitted >= targetRequest.qtyNeeded ? "FULFILLED" : "PARTIALLY_FULFILLED";
   const maxAllowed = targetRequest.qtyNeeded - bundle.quantity;
@@ -207,11 +234,12 @@ export const redirect = withErrorHandling(async (event) => {
             Update: {
               TableName: TABLES.REQUESTS,
               Key: marshall({ requestId: oldRequestId }),
-              UpdateExpression: "SET qtyCommitted = if_not_exists(qtyCommitted, :zero) - :qty, updatedAt = :now",
-              ConditionExpression: "attribute_exists(requestId)",
+              UpdateExpression: "SET qtyCommitted = qtyCommitted - :qty, #status = :newOldStatus, updatedAt = :now",
+              ConditionExpression: "attribute_exists(requestId) AND qtyCommitted >= :qty",
+              ExpressionAttributeNames: { "#status": "status" },
               ExpressionAttributeValues: marshall({
                 ":qty": bundle.quantity,
-                ":zero": 0,
+                ":newOldStatus": newOldStatus,
                 ":now": now,
               }),
             },
@@ -220,11 +248,12 @@ export const redirect = withErrorHandling(async (event) => {
             Update: {
               TableName: TABLES.REQUESTS,
               Key: marshall({ requestId: targetRequestId }),
-              UpdateExpression: "SET qtyCommitted = :newQty, #status = :newStatus, updatedAt = :now",
+              UpdateExpression: "SET qtyCommitted = if_not_exists(qtyCommitted, :zero) + :qty, #status = :newStatus, updatedAt = :now",
               ConditionExpression: "attribute_exists(requestId) AND qtyCommitted <= :maxAllowed AND #status <> :cancelled",
               ExpressionAttributeNames: { "#status": "status" },
               ExpressionAttributeValues: marshall({
-                ":newQty": newTargetQtyCommitted,
+                ":zero": 0,
+                ":qty": bundle.quantity,
                 ":newStatus": newTargetStatus,
                 ":maxAllowed": maxAllowed,
                 ":cancelled": "CANCELLED",

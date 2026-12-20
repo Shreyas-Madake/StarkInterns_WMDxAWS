@@ -11,6 +11,7 @@ export default function VolunteerView({ session }) {
   const pickupsPoll = usePolling(() => api.myPickups(session.id));
 
   const [claimNotice, setClaimNotice] = useState(null);
+  const [alternatives, setAlternatives] = useState([]);
   const [selectedRequestByBundle, setSelectedRequestByBundle] = useState({});
   const [redirectRequestByBundle, setRedirectRequestByBundle] = useState({});
   const [places, setPlaces] = useState([]);
@@ -32,6 +33,7 @@ export default function VolunteerView({ session }) {
     try {
       await api.claimBundle(bundle.bundleId, { requestId, volunteerId: session.id });
       setClaimNotice({ type: "ok", text: `Claimed ${bundle.itemType} × ${bundle.quantity}.` });
+      setAlternatives([]);
       bundlesPoll.refetch();
       pickupsPoll.refetch();
     } catch (err) {
@@ -40,23 +42,35 @@ export default function VolunteerView({ session }) {
           type: "error",
           text: `Someone just claimed this. Other ${err.data.itemType} bundles are listed below.`,
         });
+        setAlternatives(err.data.alternatives ?? err.alternatives ?? []);
         bundlesPoll.refetch();
       } else {
+        setAlternatives([]);
         setClaimNotice({ type: "error", text: err.message });
       }
     }
   }
 
   async function handleRelease(bundleId) {
-    await api.releaseBundle(bundleId);
-    pickupsPoll.refetch();
-    bundlesPoll.refetch();
+    try {
+      await api.releaseBundle(bundleId);
+      setClaimNotice({ type: "ok", text: "Bundle released." });
+      pickupsPoll.refetch();
+      bundlesPoll.refetch();
+    } catch (err) {
+      setClaimNotice({ type: "error", text: err.message || "Release failed." });
+    }
   }
 
   async function handleAdvanceStatus(bundle) {
     const next = bundle.status === "CLAIMED" ? "PICKED_UP" : "DELIVERED";
-    await api.updateBundleStatus(bundle.bundleId, next);
-    pickupsPoll.refetch();
+    try {
+      await api.updateBundleStatus(bundle.bundleId, next);
+      setClaimNotice({ type: "ok", text: `Bundle marked ${next.replace(/_/g, " ").toLowerCase()}.` });
+      pickupsPoll.refetch();
+    } catch (err) {
+      setClaimNotice({ type: "error", text: err.message || "Status update failed." });
+    }
   }
 
   async function handleContinue(bundle) {
@@ -91,6 +105,33 @@ export default function VolunteerView({ session }) {
 
       {claimNotice && (
         <p style={{ color: claimNotice.type === "error" ? "crimson" : "green" }}>{claimNotice.text}</p>
+      )}
+
+      {alternatives.length > 0 && (
+        <div
+          style={{
+            background: "#fffbeb",
+            border: "1px solid #f59e0b",
+            borderRadius: "8px",
+            padding: "0.75rem 1rem",
+            marginBottom: "1rem",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <strong>Similar available bundles:</strong>
+            <button onClick={() => setAlternatives([])} style={{ fontSize: "0.8rem", cursor: "pointer" }}>
+              Dismiss
+            </button>
+          </div>
+          <ul style={{ margin: "0.5rem 0 0", paddingLeft: "1.25rem" }}>
+            {alternatives.map((alt) => (
+              <li key={alt.bundleId}>
+                <strong>{alt.itemType}</strong> × {alt.quantity} @{" "}
+                {places.find((p) => p.placeId === alt.collectionPointId)?.name || alt.collectionPointId}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       <section style={{ marginBottom: "2rem" }}>

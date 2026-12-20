@@ -24,12 +24,10 @@ async function request(path, { method = "GET", body, params } = {}) {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 409) {
-        return { ok: false, status: 409, error: data.error, alternatives: data.alternatives, data };
-    }
     const error = new Error(data.error || `Request failed (${res.status})`);
     error.status = res.status;
     error.data = data;
+    error.alternatives = data.alternatives;
     throw error;
   }
   return { ok: true, data };
@@ -78,7 +76,7 @@ export const api = {
   },
   updateRequest: async (requestId, body) => {
     const res = await request(`/requests/${requestId}`, { method: "PUT", body });
-    return res.ok ? (res.data.request ?? res.data) : res;
+    return res.data;
   },
   getPlaces: async (type) => {
     const res = await request("/places");

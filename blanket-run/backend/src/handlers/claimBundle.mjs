@@ -133,13 +133,12 @@ export const handler = withErrorHandling(async (event) => {
             FilterExpression: "itemType = :type AND #status = :available",
             ExpressionAttributeNames: { "#status": "status" },
             ExpressionAttributeValues: { ":type": bundle.itemType, ":available": "AVAILABLE" },
-            Limit: 5
         }));
         return err(409, "Someone just claimed this bundle.", {
           code: "BUNDLE_ALREADY_CLAIMED",
           suggestSimilar: true,
           itemType: bundle.itemType,
-          alternatives: res.Items
+          alternatives: (res.Items ?? []).slice(0, 5),
         });
       }
       if (requestFailed) {

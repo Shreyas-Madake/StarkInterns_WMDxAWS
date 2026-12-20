@@ -91,6 +91,19 @@ export const update = withErrorHandling(async (event) => {
     }
     updates.push("qtyNeeded = :qtyNeeded");
     values[":qtyNeeded"] = body.qtyNeeded;
+
+    if (body.status === undefined && existing.Item.status !== "CANCELLED") {
+      const committed = existing.Item.qtyCommitted ?? 0;
+      const derivedStatus =
+        committed >= body.qtyNeeded
+          ? "FULFILLED"
+          : committed > 0
+            ? "PARTIALLY_FULFILLED"
+            : "OPEN";
+      updates.push("#status = :derivedStatus");
+      names["#status"] = "status";
+      values[":derivedStatus"] = derivedStatus;
+    }
   }
   if (body.urgency !== undefined) {
     updates.push("urgency = :urgency");
@@ -128,10 +141,11 @@ export const update = withErrorHandling(async (event) => {
   });
 
   const updatedRequest = result.Attributes;
+  const overCommittedBy = Math.max(0, (updatedRequest.qtyCommitted ?? 0) - updatedRequest.qtyNeeded);
 
   // Flag every bundle claimed/picked-up against this request so affected
   // volunteers see a banner on their next poll (section 4.4 of the plan).
   const flagged = await flagAffectedBundles({ requestId, updatedRequest });
 
-  return ok({ request: updatedRequest, flaggedBundleIds: flagged });
+  return ok({ request: updatedRequest, flaggedBundleIds: flagged, overCommittedBy });
 });
