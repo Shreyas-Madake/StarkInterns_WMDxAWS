@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
 import { api } from "../api/client";
 import { usePolling } from "../hooks/usePolling";
+import StatusBadge from "../components/StatusBadge";
+import "../components/shared.css";
 
 // Member B's lane (section 5). Three things here are explicitly "never cut"
 // per section 8: the claim flow, the 409 ("someone just claimed this")
@@ -100,11 +102,20 @@ export default function VolunteerView({ session }) {
   }
 
   return (
-    <div style={{ fontFamily: "system-ui, sans-serif", padding: "1.5rem" }}>
+    <div className="page">
       <h1>Volunteer — {session.name}</h1>
 
       {claimNotice && (
-        <p style={{ color: claimNotice.type === "error" ? "crimson" : "green" }}>{claimNotice.text}</p>
+        <div
+          className={claimNotice.type === "error" ? "error-banner" : "card"}
+          style={
+            claimNotice.type === "ok"
+              ? { background: "#dcfce7", color: "#166534", borderColor: "#86efac", padding: "10px 14px" }
+              : undefined
+          }
+        >
+          {claimNotice.text}
+        </div>
       )}
 
       {alternatives.length > 0 && (
@@ -119,7 +130,7 @@ export default function VolunteerView({ session }) {
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <strong>Similar available bundles:</strong>
-            <button onClick={() => setAlternatives([])} style={{ fontSize: "0.8rem", cursor: "pointer" }}>
+            <button className="btn-secondary" onClick={() => setAlternatives([])}>
               Dismiss
             </button>
           </div>
@@ -134,9 +145,15 @@ export default function VolunteerView({ session }) {
         </div>
       )}
 
-      <section style={{ marginBottom: "2rem" }}>
-        <h2>My pickups</h2>
-        {myPickups.length === 0 && <p>No active pickups.</p>}
+      <section className="card">
+        <h2 className="section-title">My pickups</h2>
+        {pickupsPoll.loading && !pickupsPoll.data ? (
+          <div className="loading-state">
+            <span className="spinner" /> Loading pickups...
+          </div>
+        ) : myPickups.length === 0 ? (
+          <p className="empty-state">No active pickups.</p>
+        ) : null}
         {myPickups.map((b) => {
           const eligibleRequests = requestsList.filter((r) => {
             if (r.requestId === b.requestId) return false;
@@ -150,11 +167,11 @@ export default function VolunteerView({ session }) {
             <div
               key={b.bundleId}
               style={{
-                border: b.needsReview ? "2px solid #d97706" : "1px solid #ddd",
+                border: b.needsReview ? "2px solid #d97706" : "1px solid #eee",
                 padding: "0.75rem",
                 marginBottom: "0.75rem",
                 borderRadius: "8px",
-                background: b.needsReview ? "#fffbeb" : "#fff",
+                background: b.needsReview ? "#fffbeb" : "#f9fafb",
               }}
             >
               {b.needsReview && (
@@ -162,30 +179,39 @@ export default function VolunteerView({ session }) {
                   <strong>This request changed.</strong> Decide: Continue, Redirect, or Release.
                 </div>
               )}
-              <strong>{b.itemType}</strong> × {b.quantity} — <em>{b.status}</em>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                <span>
+                  <strong>{b.itemType}</strong> × {b.quantity}
+                </span>
+                <StatusBadge status={b.status} />
+              </div>
               <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
                 {["CLAIMED", "PICKED_UP"].includes(b.status) && (
-                  <button onClick={() => handleAdvanceStatus(b)}>
+                  <button className="btn" onClick={() => handleAdvanceStatus(b)}>
                     Mark {b.status === "CLAIMED" ? "picked up" : "delivered"}
                   </button>
                 )}
                 {b.status === "CLAIMED" && (
-                  <button onClick={() => handleRelease(b.bundleId)}>
+                  <button className="btn-secondary" onClick={() => handleRelease(b.bundleId)}>
                     Release
                   </button>
                 )}
                 {b.needsReview && (
                   <>
-                    <button onClick={() => handleContinue(b)} style={{ background: "#16a34a", color: "#fff" }}>
+                    <button
+                      className="btn"
+                      onClick={() => handleContinue(b)}
+                      style={{ background: "#16a34a" }}
+                    >
                       Continue
                     </button>
-                    <div style={{ display: "flex", gap: "0.3rem", alignItems: "center", marginTop: "0.5rem", width: "100%" }}>
+                    <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", marginTop: "0.5rem", width: "100%" }}>
                       <select
+                        className="select"
                         value={redirectRequestByBundle[b.bundleId] ?? ""}
                         onChange={(e) =>
                           setRedirectRequestByBundle({ ...redirectRequestByBundle, [b.bundleId]: e.target.value })
                         }
-                        style={{ padding: "4px" }}
                       >
                         <option value="">Select request to redirect...</option>
                         {eligibleRequests.map((r) => {
@@ -199,6 +225,7 @@ export default function VolunteerView({ session }) {
                         })}
                       </select>
                       <button
+                        className="btn-secondary"
                         onClick={() => handleRedirect(b)}
                         disabled={eligibleRequests.length === 0 || !redirectRequestByBundle[b.bundleId]}
                       >
@@ -218,37 +245,52 @@ export default function VolunteerView({ session }) {
         })}
       </section>
 
-      <section>
-        <h2>Available bundles</h2>
-        {available.map((b) => (
-          <div key={b.bundleId} style={{ border: "1px solid #ddd", padding: "0.75rem", marginBottom: "0.5rem", borderRadius: "8px" }}>
-            <strong>{b.itemType}</strong> × {b.quantity} @ {places.find((p) => p.placeId === b.collectionPointId)?.name || b.collectionPointId}
-            <div style={{ marginTop: "0.5rem" }}>
-              <select
-                value={selectedRequestByBundle[b.bundleId] ?? ""}
-                onChange={(e) =>
-                  setSelectedRequestByBundle({ ...selectedRequestByBundle, [b.bundleId]: e.target.value })
-                }
-              >
-                <option value="">Claim for request...</option>
-                {requestsList
-                  .filter((r) => r.itemType === b.itemType && (r.status === "OPEN" || r.status === "PARTIALLY_FULFILLED"))
-                  .map((r) => {
-                    const shelter = places.find((p) => p.placeId === r.shelterId);
-                    const shelterName = shelter ? shelter.name : r.shelterId;
-                    return (
-                      <option key={r.requestId} value={r.requestId}>
-                        {r.itemType} needed: {Number(r.qtyNeeded) - Number(r.qtyCommitted ?? 0)} more at {shelterName} ({r.urgency})
-                      </option>
-                    );
-                  })}
-              </select>
-              <button style={{ marginLeft: "0.5rem" }} onClick={() => handleClaim(b)}>
-                Claim
-              </button>
-            </div>
+      <section className="card">
+        <h2 className="section-title">Available bundles</h2>
+        {bundlesPoll.loading && !bundlesPoll.data ? (
+          <div className="loading-state">
+            <span className="spinner" /> Loading bundles...
           </div>
-        ))}
+        ) : available.length === 0 ? (
+          <p className="empty-state">No available bundles right now.</p>
+        ) : (
+          available.map((b) => (
+            <div key={b.bundleId} className="list-item" style={{ marginBottom: "0.5rem" }}>
+              <div style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span>
+                  <strong>{b.itemType}</strong> × {b.quantity} @{" "}
+                  {places.find((p) => p.placeId === b.collectionPointId)?.name || b.collectionPointId}
+                </span>
+                <StatusBadge status={b.status} />
+              </div>
+              <div style={{ display: "flex", gap: "0.5rem", width: "100%" }}>
+                <select
+                  className="select"
+                  value={selectedRequestByBundle[b.bundleId] ?? ""}
+                  onChange={(e) =>
+                    setSelectedRequestByBundle({ ...selectedRequestByBundle, [b.bundleId]: e.target.value })
+                  }
+                >
+                  <option value="">Claim for request...</option>
+                  {requestsList
+                    .filter((r) => r.itemType === b.itemType && (r.status === "OPEN" || r.status === "PARTIALLY_FULFILLED"))
+                    .map((r) => {
+                      const shelter = places.find((p) => p.placeId === r.shelterId);
+                      const shelterName = shelter ? shelter.name : r.shelterId;
+                      return (
+                        <option key={r.requestId} value={r.requestId}>
+                          {r.itemType} needed: {Number(r.qtyNeeded) - Number(r.qtyCommitted ?? 0)} more at {shelterName} ({r.urgency})
+                        </option>
+                      );
+                    })}
+                </select>
+                <button className="btn" onClick={() => handleClaim(b)}>
+                  Claim
+                </button>
+              </div>
+            </div>
+          ))
+        )}
       </section>
     </div>
   );

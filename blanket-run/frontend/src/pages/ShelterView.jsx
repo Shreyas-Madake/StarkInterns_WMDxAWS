@@ -1,10 +1,12 @@
 import { useState, useEffect } from "react";
 import { api } from "../api/client";
 import { usePolling } from "../hooks/usePolling";
+import StatusBadge from "../components/StatusBadge";
+import "../components/shared.css";
 
 // Member C's lane (section 5): create and edit shelter requests.
 export default function ShelterView({ session }) {
-  const { data, refetch } = usePolling(() => api.getRequests());
+  const { data, loading, refetch } = usePolling(() => api.getRequests());
   const [shelters, setShelters] = useState([]);
   const [selectedShelterId, setSelectedShelterId] = useState("");
   const [form, setForm] = useState({ itemType: "Blanket", qtyNeeded: 15, urgency: "NORMAL" });
@@ -61,13 +63,14 @@ export default function ShelterView({ session }) {
   }
 
   return (
-    <div style={{ fontFamily: "system-ui, sans-serif", padding: "1.5rem" }}>
+    <div className="page">
       <h1>Shelter — {session.name}</h1>
 
-      <section style={{ marginBottom: "2rem" }}>
-        <h2>Post a request</h2>
-        <form onSubmit={handleCreate} style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+      <section className="card">
+        <h2 className="section-title">Post a request</h2>
+        <form onSubmit={handleCreate} className="form-row">
           <select
+            className="select"
             value={selectedShelterId}
             onChange={(e) => setSelectedShelterId(e.target.value)}
             required
@@ -79,45 +82,77 @@ export default function ShelterView({ session }) {
               </option>
             ))}
           </select>
-          <select value={form.itemType} onChange={(e) => setForm({ ...form, itemType: e.target.value })}>
+          <select
+            className="select"
+            value={form.itemType}
+            onChange={(e) => setForm({ ...form, itemType: e.target.value })}
+          >
             {["Blanket", "Jacket", "Sweater", "Sleeping Bag"].map((t) => (
               <option key={t}>{t}</option>
             ))}
           </select>
           <input
+            className="input"
             type="number"
             min="1"
             value={form.qtyNeeded}
             onChange={(e) => setForm({ ...form, qtyNeeded: e.target.value })}
             required
           />
-          <select value={form.urgency} onChange={(e) => setForm({ ...form, urgency: e.target.value })}>
+          <select
+            className="select"
+            value={form.urgency}
+            onChange={(e) => setForm({ ...form, urgency: e.target.value })}
+          >
             {["LOW", "NORMAL", "HIGH"].map((u) => (
               <option key={u}>{u}</option>
             ))}
           </select>
-          <button type="submit">Post request</button>
+          <button className="btn" type="submit">Post request</button>
         </form>
         {message && (
-          <p style={{ color: message.type === "error" ? "crimson" : "green" }}>{message.text}</p>
+          <p
+            style={{
+              color: message.type === "error" ? "#b91c1c" : "#166534",
+              marginTop: "10px",
+              marginBottom: 0,
+            }}
+          >
+            {message.text}
+          </p>
         )}
       </section>
 
-      <section>
-        <h2>Our requests</h2>
-        {requests.length === 0 && <p>No requests yet.</p>}
-        {requests.map((r) => (
-          <div key={r.requestId} style={{ border: "1px solid #ddd", padding: "0.75rem", marginBottom: "0.5rem" }}>
-            <strong>{r.itemType}</strong> — {r.qtyCommitted}/{r.qtyNeeded} committed ({r.urgency}, {r.status}) at {shelters.find((s) => s.placeId === r.shelterId)?.name || r.shelterId}
-            <button
-              style={{ marginLeft: "1rem" }}
-              disabled={editingId === r.requestId}
-              onClick={() => handleQtyEdit(r)}
-            >
-              Edit quantity
-            </button>
+      <section className="card">
+        <h2 className="section-title">Our requests</h2>
+        {loading && !data ? (
+          <div className="loading-state">
+            <span className="spinner" /> Loading requests...
           </div>
-        ))}
+        ) : requests.length === 0 ? (
+          <p className="empty-state">No requests yet.</p>
+        ) : (
+          <ul className="list">
+            {requests.map((r) => (
+              <li key={r.requestId} className="list-item">
+                <div>
+                  <strong>{r.itemType}</strong> — {r.qtyCommitted ?? 0}/{r.qtyNeeded} committed ({r.urgency}){" "}
+                  <StatusBadge status={r.status} />
+                  <div style={{ fontSize: "0.85rem", color: "var(--muted)", marginTop: "4px" }}>
+                    {shelters.find((s) => s.placeId === r.shelterId)?.name || r.shelterId}
+                  </div>
+                </div>
+                <button
+                  className="btn-secondary"
+                  disabled={editingId === r.requestId}
+                  onClick={() => handleQtyEdit(r)}
+                >
+                  Edit quantity
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
     </div>
   );
