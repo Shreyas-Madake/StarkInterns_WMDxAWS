@@ -220,7 +220,7 @@ export const redirect = withErrorHandling(async (event) => {
               TableName: TABLES.REQUESTS,
               Key: marshall({ requestId: targetRequestId }),
               UpdateExpression: "SET qtyCommitted = :newQty, #status = :newStatus, updatedAt = :now",
-              ConditionExpression: "attribute_exists(requestId) AND qtyCommitted + :qty <= qtyNeeded AND #status <> :cancelled",
+              ConditionExpression: "attribute_exists(requestId) AND qtyCommitted <= qtyNeeded - :qty AND #status <> :cancelled",
               ExpressionAttributeNames: { "#status": "status" },
               ExpressionAttributeValues: marshall({
                 ":newQty": newTargetQtyCommitted,
