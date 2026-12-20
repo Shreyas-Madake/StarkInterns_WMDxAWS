@@ -180,6 +180,7 @@ export const redirect = withErrorHandling(async (event) => {
   const now = new Date().toISOString();
   const newTargetQtyCommitted = (targetRequest.qtyCommitted ?? 0) + bundle.quantity;
   const newTargetStatus = newTargetQtyCommitted >= targetRequest.qtyNeeded ? "FULFILLED" : "PARTIALLY_FULFILLED";
+  const maxAllowed = targetRequest.qtyNeeded - bundle.quantity;
 
   try {
     await rawClient.send(
@@ -220,12 +221,12 @@ export const redirect = withErrorHandling(async (event) => {
               TableName: TABLES.REQUESTS,
               Key: marshall({ requestId: targetRequestId }),
               UpdateExpression: "SET qtyCommitted = :newQty, #status = :newStatus, updatedAt = :now",
-              ConditionExpression: "attribute_exists(requestId) AND qtyCommitted <= qtyNeeded - :qty AND #status <> :cancelled",
+              ConditionExpression: "attribute_exists(requestId) AND qtyCommitted <= :maxAllowed AND #status <> :cancelled",
               ExpressionAttributeNames: { "#status": "status" },
               ExpressionAttributeValues: marshall({
                 ":newQty": newTargetQtyCommitted,
                 ":newStatus": newTargetStatus,
-                ":qty": bundle.quantity,
+                ":maxAllowed": maxAllowed,
                 ":cancelled": "CANCELLED",
                 ":now": now,
               }),
