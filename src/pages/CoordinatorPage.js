@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import StatusBadge from '../components/StatusBadge';
+import '../components/shared.css';
 
 export default function CoordinatorPage() {
   const [places, setPlaces] = useState([]);
@@ -46,36 +48,56 @@ export default function CoordinatorPage() {
     items: bundles.filter((b) => b.collectionPointId === place.placeId),
   }));
 
-  if (loading) return <p>Loading…</p>;
+  if (loading) {
+    return (
+      <div className="page">
+        <div className="loading-state">
+          <span className="spinner" />
+          Loading stock…
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div>
-      <h2>Add a bundle</h2>
-      {error && <p style={{ color: 'red' }}>{error}</p>}
-      <form onSubmit={handleSubmit}>
-        <input placeholder="Item type (e.g. Blanket)" required
-          value={form.itemType} onChange={(e) => setForm({ ...form, itemType: e.target.value })} />
-        <input placeholder="Quantity" type="number" required
-          value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
-        <select required value={form.collectionPointId}
-          onChange={(e) => setForm({ ...form, collectionPointId: e.target.value })}>
-          <option value="">Select collection point</option>
-          {places.map((p) => <option key={p.placeId} value={p.placeId}>{p.name}</option>)}
-        </select>
-        <button type="submit">Add bundle</button>
-      </form>
+    <div className="page">
+      <div className="card">
+        <h2 className="section-title">Add a bundle</h2>
+        {error && <p className="error-banner">{error}</p>}
+        <form onSubmit={handleSubmit} className="form-row">
+          <input className="input" placeholder="Item type (e.g. Blanket)" required
+            value={form.itemType} onChange={(e) => setForm({ ...form, itemType: e.target.value })} />
+          <input className="input" placeholder="Quantity" type="number" required
+            value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
+          <select className="select" required value={form.collectionPointId}
+            onChange={(e) => setForm({ ...form, collectionPointId: e.target.value })}>
+            <option value="">Select collection point</option>
+            {places.map((p) => <option key={p.placeId} value={p.placeId}>{p.name}</option>)}
+          </select>
+          <button type="submit" className="btn">Add bundle</button>
+        </form>
+      </div>
 
-      <h2>Stock by collection point</h2>
-      {stockByPoint.map(({ place, items }) => (
-        <div key={place.placeId}>
-          <h3>{place.name}</h3>
-          <ul>
-            {items.map((b) => (
-              <li key={b.bundleId}>{b.itemType} × {b.quantity} — {b.status}</li>
-            ))}
-          </ul>
-        </div>
-      ))}
+      <div className="card">
+        <h2 className="section-title">Stock by collection point</h2>
+        {stockByPoint.map(({ place, items }) => (
+          <div key={place.placeId} className="point-block">
+            <h3 className="point-title">{place.name}</h3>
+            {items.length === 0 ? (
+              <p className="empty-state">No stock yet at this point</p>
+            ) : (
+              <ul className="list">
+                {items.map((b) => (
+                  <li key={b.bundleId} className="list-item">
+                    <span>{b.itemType} × {b.quantity}</span>
+                    <StatusBadge status={b.status} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
