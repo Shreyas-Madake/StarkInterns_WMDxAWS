@@ -35,6 +35,22 @@ async function request(path, { method = "GET", body, params } = {}) {
   return { ok: true, data };
 }
 
+function dedupePlaces(places, type) {
+  const filtered = type ? places.filter((p) => p.type === type) : places;
+  const byKey = new Map();
+  for (const place of filtered) {
+    const nameKey = (place.name || "").trim().toLowerCase();
+    const key = `${place.type || ""}:${nameKey}`;
+    const existing = byKey.get(key);
+    const isCanonical = /^(cp|sh)_/.test(place.placeId || "");
+    const existingCanonical = /^(cp|sh)_/.test(existing?.placeId || "");
+    if (!existing || (isCanonical && !existingCanonical)) {
+      byKey.set(key, place);
+    }
+  }
+  return Array.from(byKey.values());
+}
+
 export const api = {
   getBundles: async (collectionPointId) => {
     const res = await request("/bundles", { params: { collectionPointId } });
@@ -83,11 +99,11 @@ export const api = {
   getPlaces: async (type) => {
     const res = await request("/places");
     const places = res.ok ? (res.data.places || []) : (Array.isArray(res.data) ? res.data : []);
-    return type ? places.filter((p) => p.type === type) : places;
+    return dedupePlaces(places, type);
   },
   listPlaces: async (type) => {
     const res = await request("/places");
     const places = res.ok ? (res.data.places || []) : (Array.isArray(res.data) ? res.data : []);
-    return type ? places.filter((p) => p.type === type) : places;
+    return dedupePlaces(places, type);
   },
 };

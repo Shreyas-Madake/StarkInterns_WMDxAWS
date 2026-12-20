@@ -19,7 +19,8 @@ export default function CoordinatorView({ session }) {
     }).catch(() => {});
   }, []);
 
-  const bundles = Array.isArray(data) ? data : (data?.bundles ?? []);
+  const rawBundles = Array.isArray(data) ? data : (data?.bundles ?? []);
+  const bundles = Array.from(new Map(rawBundles.map((b) => [b.bundleId, b])).values());
   const byPoint = bundles.reduce((acc, b) => {
     const cpId = b.collectionPointId || "unknown";
     (acc[cpId] ??= []).push(b);
