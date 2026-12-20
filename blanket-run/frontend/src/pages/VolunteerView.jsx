@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { api } from "../api/client";
 import { usePolling } from "../hooks/usePolling";
 
@@ -12,10 +12,16 @@ export default function VolunteerView({ session }) {
 
   const [claimNotice, setClaimNotice] = useState(null);
   const [selectedRequestByBundle, setSelectedRequestByBundle] = useState({});
+  const [redirectRequestByBundle, setRedirectRequestByBundle] = useState({});
+  const [places, setPlaces] = useState([]);
 
-  const available = (bundlesPoll.data?.bundles ?? []).filter((b) => b.status === "AVAILABLE");
-  const openRequests = (requestsPoll.data?.requests ?? []).filter((r) => r.status !== "FULFILLED");
-  const myPickups = pickupsPoll.data?.pickups ?? [];
+  useEffect(() => {
+    api.getPlaces().then(setPlaces).catch(() => {});
+  }, []);
+
+  const available = Array.isArray(bundlesPoll.data) ? bundlesPoll.data.filter((b) => b.status === "AVAILABLE") : ((bundlesPoll.data?.bundles ?? []).filter((b) => b.status === "AVAILABLE"));
+  const requestsList = Array.isArray(requestsPoll.data) ? requestsPoll.data : (requestsPoll.data?.requests ?? []);
+  const myPickups = Array.isArray(pickupsPoll.data) ? pickupsPoll.data : (pickupsPoll.data?.pickups ?? []);
 
   async function handleClaim(bundle) {
     const requestId = selectedRequestByBundle[bundle.bundleId];
@@ -29,8 +35,6 @@ export default function VolunteerView({ session }) {
       bundlesPoll.refetch();
       pickupsPoll.refetch();
     } catch (err) {
-      // The plan's exact UX for the race-loss case (section 4.3, step 4):
-      // "Someone just claimed this. Here are similar bundles."
       if (err.status === 409 && err.data?.code === "BUNDLE_ALREADY_CLAIMED") {
         setClaimNotice({
           type: "error",
@@ -55,6 +59,32 @@ export default function VolunteerView({ session }) {
     pickupsPoll.refetch();
   }
 
+  async function handleContinue(bundle) {
+    try {
+      await api.acknowledgeBundle(bundle.bundleId, { volunteerId: session.id });
+      pickupsPoll.refetch();
+    } catch (err) {
+      setClaimNotice({ type: "error", text: err.message });
+    }
+  }
+
+  async function handleRedirect(bundle) {
+    const targetRequestId = redirectRequestByBundle[bundle.bundleId];
+    if (!targetRequestId) {
+      setClaimNotice({ type: "error", text: "Select a target request to redirect this bundle to." });
+      return;
+    }
+    try {
+      await api.redirectBundle(bundle.bundleId, { targetRequestId, volunteerId: session.id });
+      setClaimNotice({ type: "ok", text: "Bundle successfully redirected." });
+      pickupsPoll.refetch();
+      requestsPoll.refetch();
+      bundlesPoll.refetch();
+    } catch (err) {
+      setClaimNotice({ type: "error", text: err.message || "Redirect failed." });
+    }
+  }
+
   return (
     <div style={{ fontFamily: "system-ui, sans-serif", padding: "1.5rem" }}>
       <h1>Volunteer — {session.name}</h1>
@@ -66,46 +96,92 @@ export default function VolunteerView({ session }) {
       <section style={{ marginBottom: "2rem" }}>
         <h2>My pickups</h2>
         {myPickups.length === 0 && <p>No active pickups.</p>}
-        {myPickups.map((b) => (
-          <div
-            key={b.bundleId}
-            style={{
-              border: b.needsReview ? "2px solid #d97706" : "1px solid #ddd",
-              padding: "0.75rem",
-              marginBottom: "0.5rem",
-            }}
-          >
-            {/* Section 4.4: "This request changed." banner */}
-            {b.needsReview && (
-              <div style={{ background: "#fef3c7", padding: "0.5rem", marginBottom: "0.5rem" }}>
-                <strong>This request changed.</strong> Decide: Continue, Redirect, or Release.
+        {myPickups.map((b) => {
+          const eligibleRequests = requestsList.filter((r) => {
+            if (r.requestId === b.requestId) return false;
+            if (r.itemType !== b.itemType) return false;
+            if (r.status !== "OPEN" && r.status !== "PARTIALLY_FULFILLED") return false;
+            const remaining = Number(r.qtyNeeded) - Number(r.qtyCommitted ?? 0);
+            return remaining >= Number(b.quantity);
+          });
+
+          return (
+            <div
+              key={b.bundleId}
+              style={{
+                border: b.needsReview ? "2px solid #d97706" : "1px solid #ddd",
+                padding: "0.75rem",
+                marginBottom: "0.75rem",
+                borderRadius: "8px",
+                background: b.needsReview ? "#fffbeb" : "#fff",
+              }}
+            >
+              {b.needsReview && (
+                <div style={{ background: "#fef3c7", padding: "0.5rem", marginBottom: "0.5rem", borderRadius: "4px" }}>
+                  <strong>This request changed.</strong> Decide: Continue, Redirect, or Release.
+                </div>
+              )}
+              <strong>{b.itemType}</strong> × {b.quantity} — <em>{b.status}</em>
+              <div style={{ marginTop: "0.5rem", display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                {["CLAIMED", "PICKED_UP"].includes(b.status) && (
+                  <button onClick={() => handleAdvanceStatus(b)}>
+                    Mark {b.status === "CLAIMED" ? "picked up" : "delivered"}
+                  </button>
+                )}
+                {b.status === "CLAIMED" && (
+                  <button onClick={() => handleRelease(b.bundleId)}>
+                    Release
+                  </button>
+                )}
+                {b.needsReview && (
+                  <>
+                    <button onClick={() => handleContinue(b)} style={{ background: "#16a34a", color: "#fff" }}>
+                      Continue
+                    </button>
+                    <div style={{ display: "flex", gap: "0.3rem", alignItems: "center", marginTop: "0.5rem", width: "100%" }}>
+                      <select
+                        value={redirectRequestByBundle[b.bundleId] ?? ""}
+                        onChange={(e) =>
+                          setRedirectRequestByBundle({ ...redirectRequestByBundle, [b.bundleId]: e.target.value })
+                        }
+                        style={{ padding: "4px" }}
+                      >
+                        <option value="">Select request to redirect...</option>
+                        {eligibleRequests.map((r) => {
+                          const shelter = places.find((p) => p.placeId === r.shelterId);
+                          const shelterName = shelter ? shelter.name : r.shelterId;
+                          return (
+                            <option key={r.requestId} value={r.requestId}>
+                              {r.itemType} — {r.qtyCommitted ?? 0}/{r.qtyNeeded} — {shelterName} ({r.urgency})
+                            </option>
+                          );
+                        })}
+                      </select>
+                      <button
+                        onClick={() => handleRedirect(b)}
+                        disabled={eligibleRequests.length === 0 || !redirectRequestByBundle[b.bundleId]}
+                      >
+                        Redirect
+                      </button>
+                    </div>
+                    {eligibleRequests.length === 0 && (
+                      <p style={{ fontSize: "0.85rem", color: "#6b7280", margin: "2px 0 0" }}>
+                        No other open matching requests available.
+                      </p>
+                    )}
+                  </>
+                )}
               </div>
-            )}
-            <strong>{b.itemType}</strong> × {b.quantity} — <em>{b.status}</em>
-            <div style={{ marginTop: "0.5rem" }}>
-              {["CLAIMED", "PICKED_UP"].includes(b.status) && (
-                <button onClick={() => handleAdvanceStatus(b)}>
-                  Mark {b.status === "CLAIMED" ? "picked up" : "delivered"}
-                </button>
-              )}
-              {b.status === "CLAIMED" && (
-                <button style={{ marginLeft: "0.5rem" }} onClick={() => handleRelease(b.bundleId)}>
-                  Release
-                </button>
-              )}
-              {/* TODO(Member B): "Redirect to another open request" — reuse
-                  the claim flow below against a different requestId, then
-                  release this one. */}
             </div>
-          </div>
-        ))}
+          );
+        })}
       </section>
 
       <section>
         <h2>Available bundles</h2>
         {available.map((b) => (
-          <div key={b.bundleId} style={{ border: "1px solid #ddd", padding: "0.75rem", marginBottom: "0.5rem" }}>
-            <strong>{b.itemType}</strong> × {b.quantity} @ {b.collectionPointId}
+          <div key={b.bundleId} style={{ border: "1px solid #ddd", padding: "0.75rem", marginBottom: "0.5rem", borderRadius: "8px" }}>
+            <strong>{b.itemType}</strong> × {b.quantity} @ {places.find((p) => p.placeId === b.collectionPointId)?.name || b.collectionPointId}
             <div style={{ marginTop: "0.5rem" }}>
               <select
                 value={selectedRequestByBundle[b.bundleId] ?? ""}
@@ -114,13 +190,17 @@ export default function VolunteerView({ session }) {
                 }
               >
                 <option value="">Claim for request...</option>
-                {openRequests
-                  .filter((r) => r.itemType === b.itemType)
-                  .map((r) => (
-                    <option key={r.requestId} value={r.requestId}>
-                      {r.itemType} needed: {r.qtyNeeded - r.qtyCommitted} more ({r.urgency})
-                    </option>
-                  ))}
+                {requestsList
+                  .filter((r) => r.itemType === b.itemType && (r.status === "OPEN" || r.status === "PARTIALLY_FULFILLED"))
+                  .map((r) => {
+                    const shelter = places.find((p) => p.placeId === r.shelterId);
+                    const shelterName = shelter ? shelter.name : r.shelterId;
+                    return (
+                      <option key={r.requestId} value={r.requestId}>
+                        {r.itemType} needed: {Number(r.qtyNeeded) - Number(r.qtyCommitted ?? 0)} more at {shelterName} ({r.urgency})
+                      </option>
+                    );
+                  })}
               </select>
               <button style={{ marginLeft: "0.5rem" }} onClick={() => handleClaim(b)}>
                 Claim
