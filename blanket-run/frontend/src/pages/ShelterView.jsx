@@ -4,7 +4,7 @@ import { usePolling } from "../hooks/usePolling";
 
 // Member C's lane (section 5): create and edit shelter requests.
 export default function ShelterView({ session }) {
-  const { data, refetch } = usePolling(() => api.listRequests());
+  const { data, refetch } = usePolling(() => api.getRequests());
   const [shelters, setShelters] = useState([]);
   const [selectedShelterId, setSelectedShelterId] = useState("");
   const [form, setForm] = useState({ itemType: "Blanket", qtyNeeded: 15, urgency: "NORMAL" });
@@ -12,7 +12,7 @@ export default function ShelterView({ session }) {
   const [message, setMessage] = useState(null);
 
   useEffect(() => {
-    api.listPlaces("shelter").then((s) => {
+    api.getPlaces("shelter").then((s) => {
       setShelters(s);
       if (s.length > 0 && !selectedShelterId) {
         setSelectedShelterId(s[0].placeId);
@@ -20,7 +20,7 @@ export default function ShelterView({ session }) {
     }).catch(() => {});
   }, []);
 
-  const requests = data?.requests ?? [];
+  const requests = Array.isArray(data) ? data : (data?.requests ?? []);
 
   async function handleCreate(e) {
     e.preventDefault();
