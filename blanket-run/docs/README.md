@@ -28,6 +28,7 @@ Sourced from the `StarkInterns_WMDxAWS-main (2).zip` audit markdown and cross-ch
 | [audit/bugs-and-risks.md](./audit/bugs-and-risks.md) | Verified bugs and remaining runtime checks across API contract/`409` handling, `claimBundle.mjs`, `bundleActions.mjs` + IAM, `needsChange.mjs`, CORS/auth, and Amplify build compatibility |
 | [audit/improvements.md](./audit/improvements.md) | High-value, low-effort improvements (`amplify.yml`, `README.md` sync, shared UI components, dead-code cleanup, demo polish) |
 | [audit/remaining-work.md](./audit/remaining-work.md) | Incomplete/out-of-scope codebase items, mandatory external submission deliverables, and immediate pre-submission action plan |
+| [implementation-plan.md](./implementation-plan.md) | Detailed, agent-ready 3-phase implementation spec covering Phase 1 (critical fixes), Phase 2 (UI polish & build), and Phase 3 (deploy, E2E verification & submission) |
 
 ---
 
